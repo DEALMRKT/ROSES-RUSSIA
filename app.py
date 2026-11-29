@@ -3,6 +3,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import gdown
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -11,8 +12,10 @@ from fastapi.responses import FileResponse
 
 ROOT = Path(__file__).resolve().parent
 APK_PATH = ROOT / "assets" / "ROSE_RUSSIA-912348.apk"
+DRIVE_FILE_ID = "1jGqSxZ3nc1Y6WjIbk2_ydHNhTM1_lFr9"
 TOKEN = os.getenv("BOT_TOKEN")
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+download_lock = asyncio.Lock()
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing. Add it in Render Environment Variables.")
@@ -74,11 +77,31 @@ async def health():
 
 @app.get("/download")
 async def download():
-    if not APK_PATH.is_file():
-        raise HTTPException(
-            status_code=503,
-            detail="APK is not installed yet. Add assets/ROSE_RUSSIA-912348.apk to the repository."
-        )
+    # Download the APK from the user's public Google Drive link once,
+    # then reuse the cached file for later requests.
+    if not APK_PATH.is_file() or APK_PATH.stat().st_size < 1_000_000:
+        async with download_lock:
+            if not APK_PATH.is_file() or APK_PATH.stat().st_size < 1_000_000:
+                APK_PATH.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    result = await asyncio.to_thread(
+                        gdown.download,
+                        id=DRIVE_FILE_ID,
+                        output=str(APK_PATH),
+                        quiet=True,
+                        fuzzy=True,
+                    )
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Не удалось скачать APK с Google Drive. Проверьте доступ «Все, у кого есть ссылка»."
+                    ) from exc
+                if not result or not APK_PATH.is_file() or APK_PATH.stat().st_size < 1_000_000:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Google Drive не отдал APK. Проверьте, что доступ к файлу открыт по ссылке."
+                    )
+
     return FileResponse(
         APK_PATH,
         media_type="application/vnd.android.package-archive",
